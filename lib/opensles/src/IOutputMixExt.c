@@ -215,6 +215,10 @@ static SLboolean track_check(Track *track, PendingPlayCallback *pending,
         switch (audioPlayer->mPlay.mState) {
 
         case SL_PLAYSTATE_PLAYING:  // continue playing current track data
+            // copy gains from audio player to track
+            track->mGains[0] = audioPlayer->mGains[0];
+            track->mGains[1] = audioPlayer->mGains[1];
+
             if (0 < track->mAvail) {
                 trackHasData = SL_BOOLEAN_TRUE;
                 break;
@@ -244,10 +248,6 @@ static SLboolean track_check(Track *track, PendingPlayCallback *pending,
 				audioPlayer->mPlay.mState = SL_PLAYSTATE_STOPPING;
 #endif
             }
-
-            // copy gains from audio player to track
-            track->mGains[0] = audioPlayer->mGains[0];
-            track->mGains[1] = audioPlayer->mGains[1];
             break;
 
         case SL_PLAYSTATE_STOPPING: // application thread(s) called Play::SetPlayState(STOPPED)
@@ -297,11 +297,6 @@ broadcast:
 
 }
 
-
-// Minimum linear gain applied to any SFX voice that has PCM data to mix, to keep
-// engine-over-attenuated effects audible. Tunable: raise if SFX still too quiet,
-// lower if distant sounds are too loud / the mix is cluttered.
-#define SFX_GAIN_FLOOR 0.2f
 
 /** \brief This is the track mixer: fill the specified 16-bit stereo PCM buffer */
 
@@ -353,26 +348,6 @@ void IOutputMixExt_FillBuffer(SLOutputMixExtItf self, void *pBuffer, SLuint32 si
         }
 
         // track is playing
-
-        // SFX gain floor: the engine attenuates many positional SFX to near 0, so
-        // rescue any voice that has data. Scale both channels so the LOUDER one
-        // reaches the floor (preserves the L/R pan; per-channel clamping would
-        // collapse it to centre). Music's 0.35 floor (set in audioPlayerGainUpdate)
-        // is already above SFX_GAIN_FLOOR, so music is untouched. (Matches LSWTFA.)
-        {
-            float g0 = track->mGains[0], g1 = track->mGains[1];
-            float gmax = g0 > g1 ? g0 : g1;
-            if (gmax < SFX_GAIN_FLOOR) {
-                if (gmax > 1.0e-4f) {           // keep the pan ratio
-                    float s = SFX_GAIN_FLOOR / gmax;
-                    track->mGains[0] = g0 * s;
-                    track->mGains[1] = g1 * s;
-                } else {                        // fully silenced -> rescue centred
-                    track->mGains[0] = SFX_GAIN_FLOOR;
-                    track->mGains[1] = SFX_GAIN_FLOOR;
-                }
-            }
-        }
 
         int32_t *mixWriter = mixAccum;
         unsigned desired = size;
@@ -626,21 +601,6 @@ void audioPlayerGainUpdate(CAudioPlayer *audioPlayer)
                 }
             }
             audioPlayer->mGains[channel] = gain;
-        }
-    }
-
-    // Streamed music (ANDROIDFD) is 2D but the engine runs it through the same
-    // 3D-attenuation pipeline, fading it to silence as the camera moves. Floor its
-    // gain so it stays audible -- but NOT when the engine explicitly wants it off
-    // (level at SL_MILLIBEL_MIN, or a hard mute), so a track it stops actually goes
-    // silent. (Matches LSWTFA.)
-    {
-        int isMusic = (audioPlayer->mDataSource.mLocator.mLocatorType == SL_DATALOCATOR_ANDROIDFD);
-        int isMuted = (mute || !(~muteMask & 3));
-        if (isMusic && !isMuted && level > SL_MILLIBEL_MIN) {
-            const float kMusicFloor = 0.35f;
-            if (audioPlayer->mGains[0] < kMusicFloor) audioPlayer->mGains[0] = kMusicFloor;
-            if (audioPlayer->mGains[1] < kMusicFloor) audioPlayer->mGains[1] = kMusicFloor;
         }
     }
 }
